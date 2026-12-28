@@ -1,208 +1,151 @@
-"""
-jsd_consistency.divergence
-==========================
-Jensen–Shannon Divergence (JSD) computations.
-
-Two public functions are provided:
-
-* :func:`jsd_distributions` – JSD between two ``scipy``-compatible frozen
-  distributions, evaluated on a shared numerical grid.  This is the
-  workhorse used by :func:`~jsd_consistency.core.consistency`.
-
-* :func:`jsd_samples_kde` – JSD between two *empirical* samples, estimated
-  via kernel density estimation.  Useful when you only have raw draws rather
-  than closed-form distributions.
-
-Background
-----------
-The JSD between two probability distributions P and Q is:
-
-    JSD(P ∥ Q) = ½ KL(P ∥ M) + ½ KL(Q ∥ M),   M = ½(P + Q)
-
-where KL is the Kullback–Leibler divergence.  Unlike KL, JSD is:
-
-* symmetric: JSD(P ∥ Q) = JSD(Q ∥ P)
-* always finite, even when the supports of P and Q differ
-* bounded in [0, ln 2]  (using natural log) or [0, 1] (using log base 2)
-
-This implementation uses natural logarithms, so 0 ≤ JSD ≤ ln(2) ≈ 0.693.
-
-Reference
----------
-Endres & Schindelin (2003).  "A new metric for probability distributions."
-IEEE Trans. Inf. Theory, 49(7), 1858–1860.
-"""
+"""Univariate Jensen–Shannon divergence in nats, including empirical predictions."""
 
 from __future__ import annotations
 
+from typing import Any
+
 import numpy as np
-from scipy.special import rel_entr     # element-wise  p * log(p/q), 0 when p=0
-from scipy import stats as sp_stats
+from numpy.typing import ArrayLike
+from scipy.special import rel_entr
+from scipy.stats import gaussian_kde
+
+LOG2 = float(np.log(2.0))
 
 
-__all__ = ["jsd_distributions", "jsd_samples_kde"]
+def _vector(values: ArrayLike, name: str) -> np.ndarray:
+    arr = np.asarray(values, dtype=float)
+    if arr.ndim != 1 or not arr.size or not np.isfinite(arr).all():
+        raise ValueError(f"{name} must be a nonempty finite vector")
+    return arr
+
+
+def _mass(values: ArrayLike) -> np.ndarray:
+    m = _vector(values, "mass")
+    if m.min() < 0 or m.max() == 0:
+        raise ValueError("masses must be nonnegative with positive total")
+    m = m / m.max()
+    return m / m.sum()
+
+
+def jsd_masses(p: ArrayLike, q: ArrayLike) -> float:
+    """Compare counts or probabilities on the same ordered support (Eq. 20)."""
+    a, b = _mass(p), _mass(q)
+    if a.shape != b.shape:
+        raise ValueError("mass vectors must have the same length")
+    mix = (a + b) / 2
+    # rel_entr handles a zero numerator, including an empty bin in both samples.
+    value = (rel_entr(a, mix).sum() + rel_entr(b, mix).sum()) / 2
+    return float(np.clip(value, 0, LOG2))
+
+
+def _check_grid(n_grid: int, eps: float) -> None:
+    if not isinstance(n_grid, (int, np.integer)) or n_grid < 2:
+        raise ValueError("n_grid must be an integer >= 2")
+    if not np.isfinite(eps) or eps < 0:
+        raise ValueError("eps must be finite and nonnegative")
+
+
+def _bounds(dist: Any) -> tuple[float, float]:
+    for method in ("ppf", "support", "mean"):
+        if not hasattr(dist, method):
+            continue
+        if method == "ppf":
+            lo, hi = dist.ppf(1e-8), dist.ppf(1 - 1e-8)
+        elif method == "support":
+            lo, hi = dist.support()
+        elif hasattr(dist, "std"):
+            mu, radius = dist.mean(), 8 * dist.std()
+            lo, hi = mu - radius, mu + radius
+        else:
+            continue
+        if np.isfinite([lo, hi]).all() and lo < hi:
+            return float(lo), float(hi)
+    raise ValueError("Cannot infer finite PDF bounds from ppf, support or mean/std")
+
+
+def _cdf_masses(dist: Any, edges: np.ndarray) -> np.ndarray:
+    values = np.asarray(dist.cdf(edges), dtype=float)
+    if values.shape != edges.shape or not np.isfinite(values).all():
+        raise ValueError("CDF must return finite probabilities for each edge")
+    differences = np.diff(values, prepend=0.0, append=1.0)
+    if differences.min() < -1e-12:
+        raise ValueError("CDF must be nondecreasing and in [0, 1]")
+    return differences.clip(min=0)
+
+
+def _integrate(p, q, edges: np.ndarray, eps: float) -> float:
+    widths = np.diff(edges)
+    mid = edges[:-1] + widths / 2
+
+    def masses(pdf):
+        density = np.asarray(pdf(mid), dtype=float)
+        if density.shape != widths.shape or np.any(density < 0) or not np.any(density > 0):
+            raise ValueError("PDF must return nonnegative densities with positive integral")
+        return (density + eps) * widths
+
+    return jsd_masses(masses(p), masses(q))
 
 
 def jsd_distributions(
-    p_dist,
-    q_dist,
-    *,
-    n_grid: int = 1000,
-    eps: float = 1e-300,
+    p_dist: Any, q_dist: Any, *, n_grid: int = 1000, eps: float = 1e-300
 ) -> float:
-    """JSD between two frozen ``scipy.stats``-compatible distributions.
+    """Estimate JSD from pooled quantile bins, including both tails.
 
-    The distributions are evaluated on a shared grid whose bounds are set
-    to cover ±5 standard deviations from each distribution's mean, or the
-    distribution's own ``support()`` if the mean/std are not directly
-    accessible.
-
-    Parameters
-    ----------
-    p_dist, q_dist : frozen distribution objects
-        Any object that exposes a ``.pdf(x)`` method.  Typically a
-        ``scipy.stats`` frozen rv (e.g. ``scipy.stats.norm(0, 1)``), but
-        any object with a compatible ``.pdf`` is accepted.
-    n_grid : int
-        Number of equally-spaced evaluation points on the shared grid.
-    eps : float
-        Small value added to every PDF evaluation to avoid ``log(0)``.
-
-    Returns
-    -------
-    float
-        JSD value in [0, ln 2] ≈ [0, 0.693] (natural-log convention).
-
-    Examples
-    --------
-    >>> from scipy import stats
-    >>> from jsd_consistency.divergence import jsd_distributions
-    >>> p = stats.norm(0, 1)
-    >>> q = stats.norm(1, 1)
-    >>> round(jsd_distributions(p, q), 4)
-    0.1115
+    Both distributions contribute n_grid - 1 interior quantiles to the grid.
+    For objects without a vector CDF/PPF pair, use midpoint PDF integration
+    on the union of two linear grids. Only the PDF fallback uses eps.
+    For finite categorical laws prefer jsd_masses on aligned categories.
     """
-    x_min, x_max = _shared_grid_bounds(p_dist, q_dist)
-    grid = np.linspace(x_min, x_max, n_grid)
-    dx   = grid[1] - grid[0]
+    _check_grid(n_grid, eps)
+    pair = (p_dist, q_dist)
+    if all(hasattr(d, "cdf") and hasattr(d, "ppf") for d in pair):
+        # Concentrate edges at both tails. Pooling preserves narrow modes even
+        # when the two scales differ by many orders of magnitude.
+        probs = np.sin(np.arange(1, n_grid) * (np.pi / (2 * n_grid))) ** 2
+        cuts = [np.asarray(d.ppf(probs), dtype=float) for d in pair]
+        if any(c.shape != probs.shape or not np.isfinite(c).all() for c in cuts):
+            raise ValueError("PPF must return finite quantiles for probabilities in (0, 1)")
+        edges = np.unique(np.concatenate(cuts))
+        if any(hasattr(d, "pmf") for d in pair):
+            edges = np.unique(np.concatenate([edges, np.nextafter(edges, -np.inf)]))
+        return jsd_masses(*(_cdf_masses(d, edges) for d in pair))
 
-    fp = np.asarray(p_dist.pdf(grid), dtype=float) + eps
-    fq = np.asarray(q_dist.pdf(grid), dtype=float) + eps
+    if not all(hasattr(d, "pdf") for d in pair):
+        raise TypeError("Expected distributions with cdf/ppf or pdf and finite bounds")
+    edges = np.unique(np.concatenate([np.linspace(*_bounds(d), n_grid + 1) for d in pair]))
+    return _integrate(p_dist.pdf, q_dist.pdf, edges, eps)
 
-    # Normalise so they integrate to 1 on the grid (trapezoidal correction)
-    _trapz = getattr(np, "trapezoid", None) or np.trapz
 
-    fp /= _trapz(fp, grid)
-    fq /= _trapz(fq, grid)
-
-    m = 0.5 * (fp + fq)
-
-    # rel_entr(a, b) = a*log(a/b) elementwise, 0 when a == 0
-    kl_pm = np.sum(rel_entr(fp, m)) * dx
-    kl_qm = np.sum(rel_entr(fq, m)) * dx
-
-    return float(0.5 * (kl_pm + kl_qm))
+def jsd_samples(p_samples: ArrayLike, q_samples: ArrayLike, *, bins: int = 100) -> float:
+    """JSD from shared equal-width histogram bins, including the largest draw."""
+    _check_grid(bins, 0)
+    a, b = _vector(p_samples, "p_samples"), _vector(q_samples, "q_samples")
+    low, high = min(a.min(), b.min()), max(a.max(), b.max())
+    if low == high:
+        return 0.0
+    edges = np.linspace(low, high, bins + 1)
+    return jsd_masses(np.histogram(a, edges)[0], np.histogram(b, edges)[0])
 
 
 def jsd_samples_kde(
-    p_samples: np.ndarray,
-    q_samples: np.ndarray,
+    p_samples: ArrayLike,
+    q_samples: ArrayLike,
     *,
     n_grid: int = 1000,
     eps: float = 1e-300,
     bw_method: str | float | None = None,
 ) -> float:
-    """JSD between two empirical distributions estimated via KDE.
-
-    Use this when you only have samples rather than closed-form distributions.
-
-    Parameters
-    ----------
-    p_samples, q_samples : array-like, shape (n,)
-        1-D arrays of samples from each distribution.
-    n_grid : int
-        Number of grid points for numerical integration.
-    eps : float
-        Density floor to avoid ``log(0)``.
-    bw_method : str, scalar, or None
-        Bandwidth selection method passed to ``scipy.stats.gaussian_kde``.
-
-    Returns
-    -------
-    float
-        JSD value in [0, ln 2].
-
-    Examples
-    --------
-    >>> import numpy as np
-    >>> from jsd_consistency.divergence import jsd_samples_kde
-    >>> rng = np.random.default_rng(0)
-    >>> p = rng.normal(0, 1, 1000)
-    >>> q = rng.normal(1, 1, 1000)
-    >>> round(jsd_samples_kde(p, q), 2)
-    0.11
-    """
-    p_arr = np.asarray(p_samples, dtype=float).ravel()
-    q_arr = np.asarray(q_samples, dtype=float).ravel()
-
-    all_vals = np.concatenate([p_arr, q_arr])
-    x_min = all_vals.min() - 3 * all_vals.std()
-    x_max = all_vals.max() + 3 * all_vals.std()
-    grid  = np.linspace(x_min, x_max, n_grid)
-    dx    = grid[1] - grid[0]
-
-    kde_p = sp_stats.gaussian_kde(p_arr, bw_method=bw_method)(grid) + eps
-    kde_q = sp_stats.gaussian_kde(q_arr, bw_method=bw_method)(grid) + eps
-
-    _trapz = getattr(np, "trapezoid", None) or np.trapz
-    kde_p /= _trapz(kde_p, grid)
-    kde_q /= _trapz(kde_q, grid)
-
-    m = 0.5 * (kde_p + kde_q)
-    kl_pm = np.sum(rel_entr(kde_p, m)) * dx
-    kl_qm = np.sum(rel_entr(kde_q, m)) * dx
-
-    return float(0.5 * (kl_pm + kl_qm))
-
-
-# ---------------------------------------------------------------------------
-# Internal helpers
-# ---------------------------------------------------------------------------
-
-def _shared_grid_bounds(p_dist, q_dist, n_sigma: float = 5.0):
-    """Determine a shared evaluation domain covering both distributions."""
-    bounds = []
-    for dist in (p_dist, q_dist):
-        lo, hi = _dist_bounds(dist, n_sigma)
-        bounds.append((lo, hi))
-    x_min = min(b[0] for b in bounds)
-    x_max = max(b[1] for b in bounds)
-    return x_min, x_max
-
-
-def _dist_bounds(dist, n_sigma: float = 5.0):
-    """Return (lower, upper) bounds for a single distribution."""
-    # Try mean/std first (works for most scipy frozen distributions)
-    try:
-        mu  = float(dist.mean())
-        std = float(dist.std())
-        return mu - n_sigma * std, mu + n_sigma * std
-    except Exception:
-        pass
-
-    # Fall back to ppf (quantile function)
-    try:
-        return float(dist.ppf(1e-6)), float(dist.ppf(1 - 1e-6))
-    except Exception:
-        pass
-
-    # Last resort: support
-    try:
-        lo, hi = dist.support()
-        return float(lo), float(hi)
-    except Exception:
-        raise ValueError(
-            "Could not determine the support of the distribution. "
-            "Make sure the distribution object has .mean(), .std(), "
-            ".ppf(), or .support() methods."
-        )
+    """Gaussian KDE estimate on a pooled grid. For point masses use jsd_samples."""
+    _check_grid(n_grid, eps)
+    estimators, grids = [], []
+    for draws in (p_samples, q_samples):
+        x = _vector(draws, "samples")
+        if np.ptp(x) == 0:
+            raise ValueError(
+                "KDE requires nonconstant draws. Use jsd_samples for point masses."
+            )
+        kde = gaussian_kde(x, bw_method=bw_method)
+        pad = 7 * np.sqrt(kde.covariance[0, 0])
+        estimators.append(kde)
+        grids.append(np.linspace(x.min() - pad, x.max() + pad, n_grid + 1))
+    return _integrate(*estimators, np.unique(np.concatenate(grids)), eps)

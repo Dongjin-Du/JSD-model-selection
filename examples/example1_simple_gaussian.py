@@ -10,6 +10,7 @@ provide a callable that maps an input to a scipy-compatible frozen distribution.
 
 import numpy as np
 import scipy.stats as st
+
 from jsd_consistency import consistency, plot_jsd, plot_rul_families
 
 # ---------------------------------------------------------------------------
@@ -17,6 +18,7 @@ from jsd_consistency import consistency, plot_jsd, plot_rul_families
 # ---------------------------------------------------------------------------
 # model(x) must return a frozen distribution.
 SIGMA = 1.0
+
 
 def model(x: float):
     """Output distribution: N(x, 1).  Mean shifts with the input."""
@@ -26,9 +28,9 @@ def model(x: float):
 # ---------------------------------------------------------------------------
 # 2. Define the reference input and sample inputs
 # ---------------------------------------------------------------------------
-x_ref = 0.0                                           # reference / anchor point
+x_ref = 0.0  # reference / anchor point
 
-rng      = np.random.default_rng(42)
+rng = np.random.default_rng(42)
 X_samples = rng.normal(loc=0.0, scale=0.5, size=300)  # samples from OC distribution
 
 
@@ -51,7 +53,9 @@ fig1 = plot_jsd(
 )
 
 fig2 = plot_rul_families(
-    model, x_ref, X_samples,
+    model,
+    x_ref,
+    X_samples,
     title="Predictive distributions over input samples",
     x_label="Output value",
     save_path="example1_families.png",

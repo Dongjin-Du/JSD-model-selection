@@ -1,45 +1,45 @@
 [build-system]
-requires = ["setuptools>=68", "wheel"]
-build-backend = "setuptools.backends.legacy:build"
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
 
 [project]
 name = "jsd-consistency"
-version = "0.2.0"
-description = "JSD-based predictive consistency metric for probabilistic models"
+version = "0.3.0"
+description = "Predictive consistency and multi-criteria selection for probabilistic models"
 readme = "README.md"
-license = { file = "LICENSE" }
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.10"
-keywords = ["model selection", "Jensen-Shannon divergence", "consistency", "probabilistic models", "uncertainty quantification"]
+keywords = ["model selection", "Jensen-Shannon divergence", "uncertainty quantification", "reliability"]
 classifiers = [
-    "Development Status :: 3 - Alpha",
     "Intended Audience :: Science/Research",
-    "License :: OSI Approved :: MIT License",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.10",
-    "Programming Language :: Python :: 3.11",
-    "Programming Language :: Python :: 3.12",
     "Topic :: Scientific/Engineering",
 ]
-dependencies = [
-    "numpy>=1.24",
-    "scipy>=1.10",
-    "matplotlib>=3.7",
-]
+dependencies = ["numpy>=1.24", "scipy>=1.10", "matplotlib>=3.7"]
 
 [project.optional-dependencies]
-dev = [
-    "pytest>=7.0",
-    "pytest-cov",
-]
+dev = ["pytest>=7", "pytest-cov", "ruff>=0.12", "build>=1.2"]
+notebook = ["ipykernel>=6", "nbclient>=0.10", "nbformat>=5.9", "matplotlib-inline", "ipywidgets>=8"]
 
 [project.urls]
-Homepage = "https://github.com/your-org/jsd-consistency"
-"Bug Tracker" = "https://github.com/your-org/jsd-consistency/issues"
+Homepage = "https://github.com/Dongjin-Du/JSD-model-selection"
+Issues = "https://github.com/Dongjin-Du/JSD-model-selection/issues"
+Paper = "https://doi.org/10.1016/j.ijpvp.2023.105108"
 
 [tool.setuptools.packages.find]
-where = ["."]
 include = ["jsd_consistency*"]
+namespaces = false
+
+[tool.setuptools.package-data]
+jsd_consistency = ["data/*.csv", "py.typed"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-v"
+
+[tool.ruff]
+line-length = 96
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I", "UP", "B"]

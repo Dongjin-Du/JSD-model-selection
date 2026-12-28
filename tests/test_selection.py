@@ -6,12 +6,12 @@ import numpy as np
 import pytest
 import scipy.stats as st
 
-from jsd_consistency import select_model, SelectionResult, ModelCandidate
-
+from jsd_consistency import ModelCandidate, SelectionResult, select_model
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
 
 def gaussian_factory(a: float, sigma: float):
     """model(x) = N(a*x, sigma)."""
@@ -24,7 +24,7 @@ BASE_PARAMS = [
     {"a": 1.0, "sigma": 2.0},
 ]
 
-X_REF  = 0.0
+X_REF = 0.0
 X_SAMP = np.random.default_rng(0).normal(0, 0.5, 100)
 OC_DIST = st.norm(0, 0.5)
 
@@ -32,6 +32,7 @@ OC_DIST = st.norm(0, 0.5)
 # ---------------------------------------------------------------------------
 # Return type and structure
 # ---------------------------------------------------------------------------
+
 
 class TestSelectModelReturnType:
     def test_returns_selection_result(self):
@@ -89,10 +90,12 @@ class TestSelectModelReturnType:
 # Input distribution formats
 # ---------------------------------------------------------------------------
 
+
 class TestInputDistributionFormats:
     def test_scipy_distribution_draws_samples(self):
-        r = select_model(gaussian_factory, BASE_PARAMS, X_REF,
-                         OC_DIST, n_samples=50, random_state=7)
+        r = select_model(
+            gaussian_factory, BASE_PARAMS, X_REF, OC_DIST, n_samples=50, random_state=7
+        )
         assert len(r.input_samples) == 50
 
     def test_numpy_array_used_directly(self):
@@ -100,12 +103,12 @@ class TestInputDistributionFormats:
         assert len(r.input_samples) == len(X_SAMP)
 
     def test_list_of_scalars_accepted(self):
-        r = select_model(gaussian_factory, BASE_PARAMS, X_REF,
-                         list(X_SAMP))
+        r = select_model(gaussian_factory, BASE_PARAMS, X_REF, list(X_SAMP))
         assert len(r.input_samples) == len(X_SAMP)
 
     def test_2d_array_input(self):
         """Model accepting 2-D row vectors."""
+
         def factory_2d(a, sigma):
             return lambda x: st.norm(loc=a * (x[0] + x[1]), scale=sigma)
 
@@ -115,10 +118,12 @@ class TestInputDistributionFormats:
         assert len(r.candidates) == 2
 
     def test_random_state_reproducible(self):
-        r1 = select_model(gaussian_factory, BASE_PARAMS, X_REF,
-                          OC_DIST, n_samples=50, random_state=42)
-        r2 = select_model(gaussian_factory, BASE_PARAMS, X_REF,
-                          OC_DIST, n_samples=50, random_state=42)
+        r1 = select_model(
+            gaussian_factory, BASE_PARAMS, X_REF, OC_DIST, n_samples=50, random_state=42
+        )
+        r2 = select_model(
+            gaussian_factory, BASE_PARAMS, X_REF, OC_DIST, n_samples=50, random_state=42
+        )
         np.testing.assert_array_equal(r1.input_samples, r2.input_samples)
 
 
@@ -126,44 +131,40 @@ class TestInputDistributionFormats:
 # Criterion
 # ---------------------------------------------------------------------------
 
+
 class TestCriterion:
     def test_mean_criterion_stored(self):
-        r = select_model(gaussian_factory, BASE_PARAMS, X_REF, X_SAMP,
-                         criterion="mean")
+        r = select_model(gaussian_factory, BASE_PARAMS, X_REF, X_SAMP, criterion="mean")
         assert r.criterion == "mean"
 
     def test_max_criterion_stored(self):
-        r = select_model(gaussian_factory, BASE_PARAMS, X_REF, X_SAMP,
-                         criterion="max")
+        r = select_model(gaussian_factory, BASE_PARAMS, X_REF, X_SAMP, criterion="max")
         assert r.criterion == "max"
 
     def test_mean_score_matches_jsd_mean(self):
-        r = select_model(gaussian_factory, BASE_PARAMS, X_REF, X_SAMP,
-                         criterion="mean")
+        r = select_model(gaussian_factory, BASE_PARAMS, X_REF, X_SAMP, criterion="mean")
         for c in r.candidates:
             assert abs(c.score - c.consistency_result.mean) < 1e-10
 
     def test_max_score_matches_jsd_max(self):
-        r = select_model(gaussian_factory, BASE_PARAMS, X_REF, X_SAMP,
-                         criterion="max")
+        r = select_model(gaussian_factory, BASE_PARAMS, X_REF, X_SAMP, criterion="max")
         for c in r.candidates:
             assert abs(c.score - c.consistency_result.jsd_samples.max()) < 1e-10
 
     def test_invalid_criterion_raises(self):
         with pytest.raises(ValueError, match="criterion"):
-            select_model(gaussian_factory, BASE_PARAMS, X_REF, X_SAMP,
-                         criterion="median")
+            select_model(gaussian_factory, BASE_PARAMS, X_REF, X_SAMP, criterion="median")
 
 
 # ---------------------------------------------------------------------------
 # Labels
 # ---------------------------------------------------------------------------
 
+
 class TestLabels:
     def test_custom_labels_used(self):
         labs = ["model_A", "model_B", "model_C"]
-        r = select_model(gaussian_factory, BASE_PARAMS, X_REF, X_SAMP,
-                         labels=labs)
+        r = select_model(gaussian_factory, BASE_PARAMS, X_REF, X_SAMP, labels=labs)
         assigned = {c.label for c in r.candidates}
         assert assigned == set(labs)
 
@@ -174,13 +175,13 @@ class TestLabels:
 
     def test_label_length_mismatch_raises(self):
         with pytest.raises(ValueError, match="labels length"):
-            select_model(gaussian_factory, BASE_PARAMS, X_REF, X_SAMP,
-                         labels=["only_one"])
+            select_model(gaussian_factory, BASE_PARAMS, X_REF, X_SAMP, labels=["only_one"])
 
 
 # ---------------------------------------------------------------------------
 # Edge cases and validation
 # ---------------------------------------------------------------------------
+
 
 class TestEdgeCases:
     def test_empty_param_list_raises(self):
@@ -188,8 +189,7 @@ class TestEdgeCases:
             select_model(gaussian_factory, [], X_REF, X_SAMP)
 
     def test_single_candidate(self):
-        r = select_model(gaussian_factory, [{"a": 1.0, "sigma": 0.5}],
-                         X_REF, X_SAMP)
+        r = select_model(gaussian_factory, [{"a": 1.0, "sigma": 0.5}], X_REF, X_SAMP)
         assert len(r.candidates) == 1
         assert r.candidates[0].rank == 1
 
@@ -205,19 +205,18 @@ class TestEdgeCases:
 
     def test_get_by_label(self):
         labs = ["A", "B", "C"]
-        r = select_model(gaussian_factory, BASE_PARAMS, X_REF, X_SAMP,
-                         labels=labs)
+        r = select_model(gaussian_factory, BASE_PARAMS, X_REF, X_SAMP, labels=labs)
         c = r.get("B")
         assert c.label == "B"
 
     def test_get_missing_label_raises(self):
-        r = select_model(gaussian_factory, BASE_PARAMS, X_REF, X_SAMP,
-                         labels=["A", "B", "C"])
+        r = select_model(gaussian_factory, BASE_PARAMS, X_REF, X_SAMP, labels=["A", "B", "C"])
         with pytest.raises(KeyError):
             r.get("Z")
 
     def test_lognormal_output(self):
         """Works with non-Gaussian output distributions."""
+
         def factory(scale, s):
             return lambda x: st.lognorm(s=s, scale=scale * abs(float(x)) + 0.1)
 
@@ -230,29 +229,39 @@ class TestEdgeCases:
 # Correctness: tighter model should win
 # ---------------------------------------------------------------------------
 
+
 class TestCorrectness:
     def test_consistent_model_wins_mean(self):
-        """Model with sigma=0.1 barely changes predictions over OC inputs
-        → should have lower mean JSD than sigma=5.0."""
-        params = [{"a": 1.0, "sigma": 0.1},
-                  {"a": 1.0, "sigma": 5.0}]
-        r = select_model(gaussian_factory, params, 0.0,
-                         st.norm(0, 0.5), n_samples=200,
-                         random_state=0, criterion="mean")
-        # Both models have same mean function → sigma=0.1 is tighter in OC range
-        # but actually both produce same JSD structure (shift-invariant).
-        # What matters: both are evaluated and ranked without error.
-        assert r.candidates[0].score <= r.candidates[1].score
+        """The same shift changes a broader Gaussian less."""
+        params = [{"a": 1.0, "sigma": 0.1}, {"a": 1.0, "sigma": 5.0}]
+        r = select_model(
+            gaussian_factory,
+            params,
+            0.0,
+            st.norm(0, 0.5),
+            n_samples=200,
+            random_state=0,
+            criterion="mean",
+        )
+        assert r.best_params["sigma"] == 5.0
+        assert r.candidates[0].score < r.candidates[1].score
 
     def test_stable_model_wins_max(self):
         """Low-gain model (a=0.1) should have lower max JSD than high-gain (a=5)."""
-        params = [{"a": 0.1, "sigma": 1.0},
-                  {"a": 5.0, "sigma": 1.0}]
-        labs   = ["low-gain", "high-gain"]
-        r = select_model(gaussian_factory, params, 0.0,
-                         st.norm(0, 1.0), n_samples=200,
-                         random_state=1, criterion="max", labels=labs)
-        low  = r.get("low-gain")
+        params = [{"a": 0.1, "sigma": 1.0}, {"a": 5.0, "sigma": 1.0}]
+        labs = ["low-gain", "high-gain"]
+        r = select_model(
+            gaussian_factory,
+            params,
+            0.0,
+            st.norm(0, 1.0),
+            n_samples=200,
+            random_state=1,
+            criterion="max",
+            labels=labs,
+        )
+        low = r.get("low-gain")
         high = r.get("high-gain")
-        assert low.score < high.score, \
+        assert low.score < high.score, (
             "Low-gain model should be more consistent (lower max JSD)"
+        )

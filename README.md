@@ -1,313 +1,103 @@
-# jsd-consistency
+# JSD consistency
 
-A lightweight Python package for measuring **predictive consistency** of probabilistic models using the **Jensen–Shannon Divergence (JSD)** — and for **selecting the most consistent model** from a family of candidates.
+[![Tests](https://github.com/Dongjin-Du/JSD-model-selection/actions/workflows/ci.yml/badge.svg)](https://github.com/Dongjin-Du/JSD-model-selection/actions/workflows/ci.yml)
+[![Paper](https://img.shields.io/badge/IJPVP-105108-176684)](https://doi.org/10.1016/j.ijpvp.2023.105108)
+[![Python](https://img.shields.io/badge/Python-3.10%2B-276c60)](pyproject.toml)
+[![License](https://img.shields.io/badge/License-MIT-546579)](LICENSE)
 
----
+**Which life model should you trust when accelerated tests are available but field failures are rare?** Validate probabilistic predictions on held-out tests, then measure how much the predictive distribution shifts across likely operating conditions.
 
-## Background
+[Interactive notebook](Model_selection.ipynb) · [Methods and assumptions](docs/methods.md) · [Published summary data](jsd_consistency/data/published.csv) · [Examples](examples)
 
-This package implements the consistency-based model selection metric proposed in:
+![Rank changes under the weighted extension for Dataset I at 10 MPa. NB1, NB2 and RPM lead under different priorities.](docs/priorities.svg)
 
-> Du, D., Karve, P., & Mahadevan, S. (2024). *Calibration, validation, and selection of hydrostatic testing-based remaining useful life prediction models for polyethylene pipes.* International Journal of Pressure Vessels and Piping, 207, 105108. https://doi.org/10.1016/j.ijpvp.2023.105108
+The figure applies a **post-publication weighted score** to the six models shortlisted in Tables 3–4 of [Du, Karve & Mahadevan (2024)](https://doi.org/10.1016/j.ijpvp.2023.105108). The published two-step comparison selects RPM (BI) in this scenario. Equal weights select NB2 (BI) by a small margin. These scores illustrate a choice of priorities. They do not measure field accuracy.
 
-**Core idea:** for a probabilistic model $f(x) \to p(y \mid x)$ and a reference input $x_r$, sample $N$ inputs $\{x_k\}$ from the intended-use distribution and compute:
+## Start in a notebook
 
-$$\text{JSD}_k = \text{JSD}\bigl(f(x_r) \;\|\; f(x_k)\bigr), \quad k = 1, \dots, N$$
+Download the repository and open [Model_selection.ipynb](Model_selection.ipynb) in Jupyter. Run the installation cell once if needed. The notebook checks four published comparisons, fits ten candidates on **simulated** measurements, and includes sliders for the three weights and a minimum accuracy requirement.
 
-The resulting JSD distribution — characterised by its **mean** and **variance** — measures the model's predictive consistency over the operating conditions. Lower mean/variance = more consistent.
+For a local Python installation, run `python -m pip install -e ".[notebook]"` from the repository root. The package also works with `python -m pip install .` for scripts.
 
-**Why JSD?** Unlike KL divergence, JSD is symmetric, always finite (even when distribution supports differ), and bounded in $[0, \ln 2]$.
-
----
-
-## Installation
-
-```bash
-pip install jsd-consistency
-```
-
-Or from source:
-
-```bash
-git clone https://github.com/Dongjin-Du/JSD-model-selection.git
-cd jsd-consistency
-pip install -e ".[dev]"
-```
-
-**Requirements:** Python ≥ 3.10, NumPy, SciPy, Matplotlib.
-
----
-
-## Two workflows
-
-### 1. Single-model consistency
-
-Measure how consistent *one* model is across a range of operating conditions.
+## Compare the two rules
 
 ```python
-import numpy as np
-import scipy.stats as st
-from jsd_consistency import consistency
+from jsd_consistency import consistency_front, rank_models, Weights
+from jsd_consistency.study import published_evidence
 
-# Model: input → frozen scipy distribution
-def model(x):
-    return st.norm(loc=x, scale=1.0)
+rows = published_evidence(dataset=1, condition="OC1")
+print(consistency_front(rows))  # ('RPM (BI)',)
 
-result = consistency(model, reference_input=0.0, input_samples=np.random.normal(0, 0.5, 300))
-print(result.summary())
+priorities = Weights(accuracy=1, complexity=1, robustness=1)
+ranking = rank_models(rows, priorities, complexity_scale=3)
+print(ranking.winners)  # ('NB2 (BI)',)
+print(ranking.summary())  # Each row shows contributions and their sum
 ```
 
-```
-ConsistencyResult
-  n_samples : 300
-  mean JSD  : 0.030241
-  std  JSD  : 0.021837
-  var  JSD  : 0.000477
-  5th–95th  : [0.000378, 0.072903]
-```
+| Question | Function | Interpretation |
+| --- | --- | --- |
+| Does a model fit held-out observations? | `validate` | Higher probability inside the tolerance band is better |
+| How much do predictions move? | `consistency` | Lower Jensen–Shannon divergence (JSD) is better |
+| Which shortlisted models minimize both mean and spread? | `consistency_front` | Returns all nondominated models |
+| Which parameter setting has the smallest mean or maximum JSD? | `select_model` | Original factory interface, ascending score |
+| How should three priorities trade off? | `rank_models` | Weighted utilities, descending score |
+| Does the decision depend on the weights? | `weight_sweep` and `plot_weights` | Evaluate a triangular grid without refitting |
 
----
+### How the new score works
 
-### 2. Multi-model selection
+$$
+S = \frac{w_A A + w_C\, (1+c/c_0)^{-1} + w_R \left(1-\frac{\sqrt{\mu_J^2+\sigma_J^2}}{\ln 2}\right)}
+{w_A+w_C+w_R}.
+$$
 
-Given a model family (one callable, many parameter dicts), find the **most consistent** parameter setting — similar to `sklearn.GridSearchCV` but scored by JSD rather than accuracy.
+- **Accuracy** $A$ is mean predictive probability within a tolerance of each held-out observation.
+- **Complexity** $c$ is a nonnegative cost. The pipe examples count parameters. A model costing $c_0$ gets half credit for simplicity.
+- **Robustness** rewards small changes in the predictive distribution. $\mu_J$ and $\sigma_J$ are the mean and population standard deviation of JSD in nats.
+
+All three utilities lie in $[0,1]$. Equal weights are the starting point. Use nonnegative priorities with at least one positive weight. Fix the cost scale and weights before a decision. A model that always predicts the same distribution can be perfectly consistent and inaccurate. Use `min_accuracy` to guard against that failure.
+
+## Bring your own models
+
+Each callable returns a scalar SciPy distribution or a one-dimensional array of predictive draws. The same validation and operating inputs are used for every model.
 
 ```python
-import scipy.stats as st
-from jsd_consistency import select_model
-
-# Factory: returns a model callable for a given parameter set
-def make_model(a, sigma):
-    return lambda x: st.norm(loc=a * float(x), scale=sigma)
-
-# Candidate parameter sets
-param_list = [
-    {"a": 1.0, "sigma": 0.5},
-    {"a": 1.0, "sigma": 2.0},
-    {"a": 2.0, "sigma": 0.5},
-    {"a": 2.0, "sigma": 2.0},
-]
-
-result = select_model(
-    make_model,
-    param_list,
-    reference_input    = 0.0,
-    input_distribution = st.norm(0, 0.5),  # scipy dist → samples drawn automatically
-    criterion          = "mean",            # or "max"
-    n_samples          = 300,
-    random_state       = 42,
-    labels             = ["a=1 σ=0.5", "a=1 σ=2", "a=2 σ=0.5", "a=2 σ=2"],
-    verbose            = True,
-)
-
-print(result.summary())
-print("Best params:", result.best_params)
-```
-
-```
-SelectionResult  (criterion: mean JSD)
-  Reference input : 0.0
-  n_samples       : 300
-  n_candidates    : 4
-
-  Rank   Label        Score       Mean JSD    Max JSD     Std JSD
-  ------ ------------ ----------  ----------  ----------  ----------
-  1      a=1 σ=0.5    0.030241    0.030241    0.128374    0.021837  ◀ best
-  2      a=2 σ=0.5    0.108763    0.108763    0.390211    0.074512
-  3      a=1 σ=2      0.186432    0.186432    0.512847    0.091034
-  4      a=2 σ=2      0.241109    0.241109    0.631024    0.108762
-```
-
----
-
-## API reference
-
-### `select_model(model_factory, param_list, reference_input, input_distribution, *, criterion, n_samples, random_state, labels, n_grid, eps, verbose)`
-
-Select the most consistent model from a family of parameter settings.
-
-| Argument | Type | Description |
-|---|---|---|
-| `model_factory` | `callable` | `model_factory(**params) → model_callable`. Called once per candidate. |
-| `param_list` | `list[dict]` | One dict per candidate. |
-| `reference_input` | any | Anchor input $x_r$. |
-| `input_distribution` | array-like **or** scipy frozen dist | Operating-condition inputs. Pass a **scipy distribution** to draw samples automatically, or a **numpy array / list** to use pre-drawn samples directly. |
-| `criterion` | `"mean"` or `"max"` | `"mean"` selects lowest average JSD; `"max"` selects lowest worst-case JSD. |
-| `n_samples` | int | Samples to draw when `input_distribution` is a scipy dist (default 300). Ignored otherwise. |
-| `random_state` | int or None | Seed for reproducible sampling. |
-| `labels` | list of str | Human-readable names for candidates (auto-generated if omitted). |
-| `verbose` | bool | Print progress per candidate. |
-
-**Returns** a `SelectionResult` with:
-
-| Attribute / Method | Description |
-|---|---|
-| `.best_params` | Winning parameter dict |
-| `.best_label` | Label of the winner |
-| `.best_score` | Score (mean or max JSD) of the winner |
-| `.criterion` | `"mean"` or `"max"` |
-| `.candidates` | All `ModelCandidate` objects, sorted best → worst |
-| `.input_samples` | Numpy array of inputs actually used |
-| `.summary()` | Leaderboard table as a string |
-| `.scores()` | `{label: score}` dict for all candidates |
-| `.get(label)` | Retrieve a specific `ModelCandidate` by label |
-
-Each `ModelCandidate` exposes:
-
-| Attribute | Description |
-|---|---|
-| `.params` | Parameter dict |
-| `.label` | Name |
-| `.score` | Selection score (mean or max JSD) |
-| `.rank` | Integer rank (1 = best) |
-| `.consistency_result` | Full `ConsistencyResult` with `.jsd_samples`, `.mean`, `.std`, etc. |
-
----
-
-### `consistency(model, reference_input, input_samples, *, n_grid=1000, eps=1e-300)`
-
-Compute the JSD distribution for a single, pre-configured model.
-
-| Argument | Type | Description |
-|---|---|---|
-| `model` | `callable` | `model(x) → frozen distribution` with `.pdf()`. |
-| `reference_input` | any | Anchor input $x_r$. |
-| `input_samples` | array-like or list | 1-D scalars, 2-D row vectors, or any sequence `model` accepts. |
-
-**Returns** a `ConsistencyResult` with `.jsd_samples`, `.mean`, `.variance`, `.std`, `.summary()`, `.percentile(q)`.
-
----
-
-### `jsd_distributions(p_dist, q_dist, *, n_grid=1000, eps=1e-300)`
-
-JSD between two frozen scipy distributions, evaluated on a shared numerical grid.
-
-```python
-from jsd_consistency.divergence import jsd_distributions
-import scipy.stats as st
-
-print(jsd_distributions(st.norm(0, 1), st.norm(1, 1)))  # ≈ 0.1115
-```
-
----
-
-### `jsd_samples_kde(p_samples, q_samples, *, n_grid=1000, eps=1e-300, bw_method=None)`
-
-JSD between two empirical distributions estimated via KDE.
-
-```python
-from jsd_consistency.divergence import jsd_samples_kde
-import numpy as np
-
-p = np.random.normal(0, 1, 1000)
-q = np.random.normal(1, 1, 1000)
-print(jsd_samples_kde(p, q))   # ≈ 0.11
-```
-
----
-
-### `plot_selection(selection_result, *, title, max_candidates, save_path)`
-
-Visualise a `SelectionResult` — two panels: KDE of JSD distributions + score bar chart.
-
-```python
-from jsd_consistency.plot import plot_selection
-plot_selection(result, title="Model Selection", save_path="selection.png")
-```
-
----
-
-### `plot_jsd(results, *, title, highlight_best, ax, save_path)`
-
-Plot JSD distributions for one or more `ConsistencyResult` objects.
-
-```python
-from jsd_consistency import plot_jsd
-fig = plot_jsd({"Model A": result_a, "Model B": result_b}, title="JSD Comparison")
-```
-
----
-
-### `plot_rul_families(model, reference_input, input_samples, *, n_show, ax, save_path)`
-
-Plot the family of predicted distributions overlaid over a set of input samples.
-
----
-
-## Input distribution formats
-
-`select_model` accepts three formats for `input_distribution`:
-
-```python
-# Format A: scipy frozen distribution → n_samples drawn automatically
-select_model(..., input_distribution=scipy.stats.norm(0, 0.5), n_samples=300)
-
-# Format B: pre-drawn 1-D array → used directly, n_samples ignored
-X = np.random.normal(0, 0.5, 300)
-select_model(..., input_distribution=X)
-
-# Format C: pre-drawn 2-D array for multi-dimensional inputs (one row per sample)
-X2d = np.random.normal(0, 0.5, (300, 2))
-select_model(..., input_distribution=X2d)
-```
-
----
-
-## Design philosophy
-
-`jsd-consistency` is deliberately **model-agnostic and input-agnostic**:
-
-- The model factory is a plain Python callable — no base class, no registration.
-- Inputs can be scalars, NumPy row vectors, dicts, or any custom objects.
-- Output distributions can be anything with a `.pdf()` method — not just Gaussians.
-
----
-
-## Examples
-
-| File | Description |
-|---|---|
-| `examples/example1_simple_gaussian.py` | Single-model consistency, minimal Gaussian |
-| `examples/example2_pe_pipe_rul.py` | PE pipe RUL consistency (paper example) |
-| `examples/example3_custom_model.py` | LogNormal output, 2-D inputs |
-| `examples/example4_model_selection.py` | `select_model` with multiple criteria and input formats |
-
-Run any example from the repo root:
-
-```bash
-python examples/example4_model_selection.py
-```
-
----
-
-## Running tests
-
-```bash
-pip install -e ".[dev]"
-pytest
-```
-
----
-
-## License
-
-MIT — see [LICENSE](LICENSE).
-
----
-
-## Citation
-
-If you use this package in academic work, please cite the original paper:
-
-```bibtex
-@article{du2024calibration,
-  title   = {Calibration, validation, and selection of hydrostatic testing-based
-             remaining useful life prediction models for polyethylene pipes},
-  author  = {Du, Dongjin and Karve, Pranav and Mahadevan, Sankaran},
-  journal = {International Journal of Pressure Vessels and Piping},
-  volume  = {207},
-  pages   = {105108},
-  year    = {2024},
-  doi     = {10.1016/j.ijpvp.2023.105108}
+from scipy.stats import norm
+from jsd_consistency import evaluate_models, rank_models
+
+models = {
+    "linear": lambda x: norm(2 + x, 0.2),
+    "constant": lambda x: norm(2, 0.2),
 }
+evidence = evaluate_models(
+    models,
+    costs={"linear": 2, "constant": 1},
+    validation_inputs=[-0.8, -0.3, 0.1, 0.5, 0.9],
+    observations=[1.24, 1.61, 2.12, 2.43, 2.95],
+    reference_input=0.0,
+    input_samples=[-0.4, -0.2, 0.0, 0.2, 0.4],
+)
+print(rank_models(evidence, (5, 2, 3), complexity_scale=2, min_accuracy=0.3).summary())
 ```
+
+If no validation observations exist, use `consistency` or `select_model` alone. Report the resulting sensitivity to operating inputs separately from predictive accuracy.
+
+## Research example
+
+The five polyethylene pipe families are RPM, NB1, NB2, BG and ISO. Each can be calibrated by least squares (LS) or Bayesian inference (BI). The [pipe example](examples/example2_pe_pipe_rul.py) includes log-life prediction, independent validation, complexity diagnostics and two intended-use scenarios.
+
+| Reported shortlist | OC1 · 10 MPa | OC2 · 0.1 MPa |
+| --- | --- | --- |
+| Dataset I · Tables 3–4 | RPM (BI) | BG (BI) |
+| Dataset II · Tables 6–7 | RPM (BI) | NB2 (BI) |
+
+These four checks use the published rounded summaries. They do not repeat the original calibrations. The original experimental files are excluded. The [methods guide](docs/methods.md) explains numerical differences between divergence and distance, calibration choices, and limits on interpreting the results.
+
+## Development
+
+Install `python -m pip install -e ".[dev,notebook]"`. Run `python -m pytest -q`, `ruff check jsd_consistency tests examples/*.py` and `python -m build`. CI exercises Python 3.10–3.13, checks installed package data, and executes the notebook on Python 3.12.
+
+## Reference
+
+Dongjin Du, Pranav Karve and Sankaran Mahadevan (2024). [Calibration, validation, and selection of hydrostatic testing-based remaining useful life prediction models for polyethylene pipes](https://doi.org/10.1016/j.ijpvp.2023.105108). *International Journal of Pressure Vessels and Piping*, 207, 105108.
+
+The MIT license covers the software. Please cite the paper when using its method or reported statistics.
