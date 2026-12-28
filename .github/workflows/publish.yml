@@ -1,0 +1,97 @@
+name: Publish to PyPI
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Enter the exact version from pyproject.toml, without v"
+        required: true
+        type: string
+      publish:
+        description: "Upload this release to the public Python Package Index"
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: pypi-jsd-consistency
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.repository == 'Dongjin-Du/JSD-model-selection' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      MPLBACKEND: Agg
+      OPENBLAS_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Check release identity and resolve README links for PyPI
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          python - <<'PY'
+          import os, re, tomllib
+          from pathlib import Path
+          meta = tomllib.loads(Path("pyproject.toml").read_text())["project"]
+          if (meta["name"], meta["version"]) != ("jsd-consistency", os.environ["VERSION"]):
+              raise SystemExit("Expected jsd-consistency and the exact project version")
+          repo, sha = os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_SHA"]
+          def link(match):
+              path = match[1]
+              if path.endswith((".png", ".svg")):
+                  return f"](https://raw.githubusercontent.com/{repo}/{sha}/{path})"
+              view = "tree" if Path(path).is_dir() else "blob"
+              return f"](https://github.com/{repo}/{view}/{sha}/{path})"
+          readme = Path("README.md")
+          readme.write_text(re.sub(r"\]\(([\w./-]+)\)", link, readme.read_text()))
+          PY
+      - name: Test and build the source distribution and wheel
+        run: |
+          python -m pip install build twine ".[dev]"
+          python -m pytest -q
+          python -m build
+          python -m twine check --strict dist/*
+      - name: Verify package contents
+        run: |
+          python - <<'PY'
+          import tarfile, zipfile
+          from pathlib import Path
+          dist = Path("dist")
+          wheel, = dist.glob("jsd_consistency-*.whl")
+          source, = dist.glob("jsd_consistency-*.tar.gz")
+          with zipfile.ZipFile(wheel) as w, tarfile.open(source) as s:
+              for names in (w.namelist(), s.getnames()):
+                  csvs = [p for p in names if p.lower().endswith(".csv")]
+                  if len(csvs) != 1 or not csvs[0].endswith("jsd_consistency/cases/pe_pipe/published.csv"):
+                      raise SystemExit("Unexpected data files in distribution")
+          PY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: distributions
+          path: dist/
+          if-no-files-found: error
+
+  publish:
+    if: inputs.publish && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/project/jsd-consistency/
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: distributions
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
