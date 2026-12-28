@@ -1,8 +1,15 @@
 """Paper summary checks and an independent recalibration on simulated inputs."""
 
 from jsd_consistency import consistency_front, evaluate_models, rank_models, validate
-from jsd_consistency.pipe import FAMILIES, PRIORS, fit_bayes, fit_ls, operating_conditions
-from jsd_consistency.study import published_evidence, synthetic_data
+from jsd_consistency.cases.pe_pipe import (
+    FAMILIES,
+    PRIORS,
+    fit_bayes,
+    fit_ls,
+    operating_conditions,
+    published_evidence,
+    synthetic_data,
+)
 
 
 def main():

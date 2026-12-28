@@ -10,10 +10,18 @@ import matplotlib.pyplot as plt
 import numpy as np
 from scipy import stats as sp_stats
 
+from .core import _UNSET, bind
 from .decision import Ranking
 from .divergence import _bounds
 
-__all__ = ["plot_jsd", "plot_rul_families", "plot_selection", "plot_ranking", "plot_weights"]
+__all__ = [
+    "plot_jsd",
+    "plot_rul_families",
+    "plot_predictive_families",
+    "plot_selection",
+    "plot_ranking",
+    "plot_weights",
+]
 
 
 def plot_jsd(
@@ -91,11 +99,12 @@ def plot_jsd(
     return fig
 
 
-def plot_rul_families(
+def plot_predictive_families(
     model,
     reference_input,
     input_samples,
     *,
+    theta=_UNSET,
     n_show: int = 40,
     x_label: str = "Model output",
     title: str = "Families of predicted distributions",
@@ -104,8 +113,7 @@ def plot_rul_families(
 ) -> plt.Figure:
     """Plot the family of predicted distributions over a set of input samples.
 
-    The reference distribution is drawn as a thick dashed line; sample
-    distributions are overlaid as thin translucent curves.
+    For scalar PDF models, the dashed line marks the reference prediction.
 
     Parameters
     ----------
@@ -134,6 +142,7 @@ def plot_rul_families(
     else:
         fig = ax.get_figure()
 
+    model = bind(model, theta)
     samples = list(input_samples)
     rng = np.random.default_rng(0)
     idxs = rng.choice(len(samples), size=min(n_show, len(samples)), replace=False)
@@ -354,3 +363,7 @@ def plot_weights(
     ax.legend(loc="center left", bbox_to_anchor=(1, 0.5), frameon=False)
     ax.set_title(title, weight="bold")
     return ax.get_figure()
+
+
+# v0.3 alias
+plot_rul_families = plot_predictive_families

@@ -1,12 +1,13 @@
-"""Univariate Jensen–Shannon divergence in nats, including empirical predictions."""
+"""Jensen–Shannon divergence in nats, including empirical predictions."""
 
 from __future__ import annotations
 
+from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
 import numpy as np
 from numpy.typing import ArrayLike
-from scipy.special import rel_entr
+from scipy.special import expit, rel_entr
 from scipy.stats import gaussian_kde
 
 LOG2 = float(np.log(2.0))
@@ -117,9 +118,37 @@ def jsd_distributions(
 
 
 def jsd_samples(p_samples: ArrayLike, q_samples: ArrayLike, *, bins: int = 100) -> float:
-    """JSD from shared equal-width histogram bins, including the largest draw."""
+    """Equal-width shared bins for draws of shape (n,) or (n, d).
+
+    For joint draws, count only occupied cells. Sparse overlap can still
+    strongly bias JSD upward. Check bin resolution and sample size.
+    """
     _check_grid(bins, 0)
-    a, b = _vector(p_samples, "p_samples"), _vector(q_samples, "q_samples")
+    a, b = np.asarray(p_samples, dtype=float), np.asarray(q_samples, dtype=float)
+    if a.ndim == 2 or b.ndim == 2:
+        if (
+            a.ndim != 2
+            or b.ndim != 2
+            or a.shape[1] != b.shape[1]
+            or not a.size
+            or not b.size
+            or not np.isfinite(a).all()
+            or not np.isfinite(b).all()
+        ):
+            raise ValueError("expected finite draw matrices with the same event dimension")
+        pooled = np.vstack((a, b))
+        cells = np.empty(pooled.shape, dtype=np.int64)
+        for j, col in enumerate(pooled.T):
+            cuts = np.linspace(col.min(), col.max(), bins + 1)[1:-1]
+            cells[:, j] = np.searchsorted(cuts, col, side="right")
+        _, ids = np.unique(cells, axis=0, return_inverse=True)
+        ids = ids.reshape(-1)
+        size = int(ids.max()) + 1
+        return jsd_masses(
+            np.bincount(ids[: len(a)], minlength=size),
+            np.bincount(ids[len(a) :], minlength=size),
+        )
+    a, b = _vector(a, "p_samples"), _vector(b, "q_samples")
     low, high = min(a.min(), b.min()), max(a.max(), b.max())
     if low == high:
         return 0.0
@@ -149,3 +178,95 @@ def jsd_samples_kde(
         estimators.append(kde)
         grids.append(np.linspace(x.min() - pad, x.max() + pad, n_grid + 1))
     return _integrate(*estimators, np.unique(np.concatenate(grids)), eps)
+
+
+def categorical(probabilities: ArrayLike, labels: Iterable | None = None) -> dict:
+    """Attach class labels to a vector of masses, using indices if labels are omitted."""
+    probs = _mass(probabilities)
+    keys = list(range(len(probs)) if labels is None else labels)
+    if len(keys) != len(probs) or len(set(keys)) != len(keys):
+        raise ValueError("provide one unique label per class")
+    return dict(zip(keys, probs.tolist(), strict=True))
+
+
+def jsd_categorical(p: Mapping, q: Mapping) -> float:
+    """Exact JSD of finite laws, keyed by outcome. Missing keys have zero mass."""
+    keys = tuple(dict.fromkeys((*p, *q)))
+    return jsd_masses([p.get(k, 0.0) for k in keys], [q.get(k, 0.0) for k in keys])
+
+
+def jsd_monte_carlo(
+    p: Any,
+    q: Any,
+    *,
+    n_samples: int = 4096,
+    seed: int = 0,
+    sample: Callable | None = None,
+    log_prob: Callable | None = None,
+) -> float:
+    """Estimate joint JSD on a common measure with equally many draws from each law.
+
+    sample(law, n, rng) draws n events. log_prob(law, events) must return one
+    normalized log density per event, summing over event dimensions. Defaults
+    use the SciPy rvs/logpdf interface. A fixed seed reuses random numbers.
+    """
+    if not isinstance(n_samples, (int, np.integer)) or n_samples < 1:
+        raise ValueError("n_samples must be a positive integer")
+
+    def contribution(law):
+        rng = np.random.default_rng(seed)
+        events = (
+            law.rvs(size=n_samples, random_state=rng)
+            if sample is None
+            else sample(law, n_samples, rng)
+        )
+
+        def logs(d):
+            values = np.asarray(
+                d.logpdf(events) if log_prob is None else log_prob(d, events), dtype=float
+            )
+            if values.shape == () and n_samples == 1:
+                values = values.reshape(1)
+            if values.shape != (n_samples,):
+                raise ValueError("log_prob must give one joint log density per draw")
+            return values
+
+        a, b = logs(p), logs(q)
+        own = a if law is p else b
+        if (
+            not np.isfinite(own).all()
+            or np.isnan(a).any()
+            or np.isnan(b).any()
+            or np.isposinf(a).any()
+            or np.isposinf(b).any()
+        ):
+            raise ValueError("invalid log densities on sampled events")
+        # Under M=(P+Q)/2 the integrand is the KL of label posterior vs fair coin.
+        # This is bounded even for disjoint supports, unlike naive log ratios.
+        u = expit(a - b)
+        return np.mean(rel_entr(u, 0.5) + rel_entr(1 - u, 0.5))
+
+    return float(np.clip((contribution(p) + contribution(q)) / 2, 0, LOG2))
+
+
+def predictive_jsd(
+    p: Any, q: Any, *, n_grid: int = 1000, eps: float = 1e-300, bins: int = 100
+) -> float:
+    """Choose a JSD estimator from the representation of a predictive law."""
+    if isinstance(p, Mapping) or isinstance(q, Mapping):
+        if not isinstance(p, Mapping) or not isinstance(q, Mapping):
+            raise TypeError("use a label-to-mass mapping at every input")
+        return jsd_categorical(p, q)
+    if all(hasattr(d, "ppf") and hasattr(d, "cdf") for d in (p, q)):
+        return jsd_distributions(p, q, n_grid=n_grid, eps=eps)
+    if all(hasattr(d, "rvs") and hasattr(d, "logpdf") for d in (p, q)):
+        return jsd_monte_carlo(p, q)
+    if all(hasattr(d, "pdf") for d in (p, q)):
+        return jsd_distributions(p, q, n_grid=n_grid, eps=eps)
+    try:
+        return jsd_samples(p, q, bins=bins)
+    except (TypeError, ValueError) as err:
+        raise ValueError(
+            f"Expected predictive draws or a supported law. For a custom law "
+            f"pass divergence=your_jsd. {err}"
+        ) from err

@@ -134,6 +134,8 @@ def select_model(
     labels: list[str] | None = None,
     n_grid: int = 1000,
     eps: float = 1e-300,
+    divergence: Callable[[Any, Any], float] | None = None,
+    bins: int = 100,
     verbose: bool = False,
 ) -> SelectionResult:
     """Rank models by ascending JSD. All candidates see the same inputs.
@@ -175,7 +177,15 @@ def select_model(
             print(f"[select_model] Evaluating {i + 1}/{len(param_list)}: {label} ...")
 
         model = model_factory(**params)
-        cr = consistency(model, reference_input, samples_arr, n_grid=n_grid, eps=eps)
+        cr = consistency(
+            model,
+            reference_input,
+            samples_arr,
+            n_grid=n_grid,
+            eps=eps,
+            divergence=divergence,
+            bins=bins,
+        )
 
         score = float(cr.mean) if criterion == "mean" else float(cr.jsd_samples.max())
 
@@ -236,10 +246,20 @@ def _resolve_samples(
         )
 
     # Pre-drawn samples
-    arr = np.asarray(input_distribution, dtype=float)
+    if isinstance(input_distribution, np.ndarray):
+        arr = input_distribution
+    else:
+        try:
+            samples = list(input_distribution)
+        except TypeError as err:
+            raise ValueError(
+                "expected a collection of inputs or a distribution with rvs"
+            ) from err
+        arr = np.empty(len(samples), dtype=object)
+        arr[:] = samples
     if arr.ndim == 0:
         raise ValueError(
-            "input_distribution must be a sample array (1-D or 2-D) "
+            "input_distribution must be a sample array "
             "or a scipy frozen distribution with .rvs()."
         )
     return arr

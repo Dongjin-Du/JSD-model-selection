@@ -1,4 +1,4 @@
-include CITATION.cff Model_selection.ipynb
+include CITATION.cff Model_selection.ipynb PE_pipe.ipynb
 recursive-include docs *.md *.svg
 recursive-include examples *.py
 exclude grab1.csv

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "jsd-consistency"
-version = "0.3.0"
+version = "0.4.0"
 description = "Predictive consistency and multi-criteria selection for probabilistic models"
 readme = "README.md"
 license = "MIT"
@@ -32,7 +32,8 @@ include = ["jsd_consistency*"]
 namespaces = false
 
 [tool.setuptools.package-data]
-jsd_consistency = ["data/*.csv", "py.typed"]
+jsd_consistency = ["py.typed"]
+"jsd_consistency.cases.pe_pipe" = ["published.csv"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

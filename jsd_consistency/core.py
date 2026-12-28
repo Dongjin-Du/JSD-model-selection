@@ -4,11 +4,12 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
+from functools import partial
 from typing import Any
 
 import numpy as np
 
-from .divergence import jsd_distributions, jsd_samples
+from .divergence import LOG2, predictive_jsd
 
 ModelCallable = Callable[[Any], Any]
 
@@ -41,35 +42,69 @@ class ConsistencyResult:
         )
 
 
+_UNSET = object()
+
+
+def bind(
+    model: Callable[..., Any],
+    theta: Any = _UNSET,
+    *,
+    transform: Callable[[Any], Any] | None = None,
+) -> ModelCallable:
+    """Bind a fixed parameter object and optionally convert each prediction.
+
+    No signature inspection, coercion or fitting. Explicit None is a valid
+    parameter. Omit theta to adapt an existing one-argument callable.
+    """
+
+    def predict(x):
+        law = model(x) if theta is _UNSET else model(x, theta)
+        return law if transform is None else transform(law)
+
+    return predict
+
+
 def consistency(
-    model: ModelCallable,
+    model: Callable[..., Any],
     reference_input: Any,
     input_samples: Iterable,
     *,
+    theta: Any = _UNSET,
+    divergence: Callable[[Any, Any], float] | None = None,
     n_grid: int = 1000,
     eps: float = 1e-300,
     bins: int = 100,
 ) -> ConsistencyResult:
-    """Evaluate one probabilistic model on each supplied input (Eqs. 18–21).
+    """Compare f(reference_input, theta) against f(x, theta) for each supplied x.
 
-    Return either a distribution at every input or a vector of predictive
-    draws at every input. Draws are compared via shared histogram bins.
+    Omit theta for a fitted f(x). A divergence callback receives two model
+    outputs directly and must compute JSD in nats. Default handling covers
+    scalar laws, joint densities, labeled class masses and predictive draws.
     """
-    if isinstance(input_samples, np.ndarray) and input_samples.ndim not in (1, 2):
-        raise ValueError("input_samples must be a 1-D or 2-D array")
+    if isinstance(input_samples, np.ndarray) and input_samples.ndim == 0:
+        raise ValueError("input_samples must have a sample axis")
     xs = (
         input_samples
         if isinstance(input_samples, (np.ndarray, list, tuple))
         else tuple(input_samples)
     )
-    if len(xs) == 0:
+    if not len(xs):
         raise ValueError("input_samples must contain at least one element")
-    reference = model(reference_input)
-    if hasattr(reference, "cdf") or hasattr(reference, "pdf"):
-        values = [jsd_distributions(reference, model(x), n_grid=n_grid, eps=eps) for x in xs]
-    else:
-        values = [jsd_samples(reference, model(x), bins=bins) for x in xs]
-    js = np.array(values)
+    predict = bind(model, theta)
+    ref = predict(reference_input)
+    compare = (
+        divergence
+        if divergence is not None
+        else partial(predictive_jsd, n_grid=n_grid, eps=eps, bins=bins)
+    )
+    js = np.empty(len(xs))
+    for i, x in enumerate(xs):
+        result = compare(ref, predict(x))
+        if np.ndim(result) != 0 or not 0 <= float(result) <= LOG2 + 1e-12:
+            raise ValueError(
+                f"divergence must return scalar JSD in nats in [0, ln(2)] at input {i}"
+            )
+        js[i] = min(float(result), LOG2)
     return ConsistencyResult(
         js, float(js.mean()), float(js.var()), float(js.std()), xs, reference_input
     )

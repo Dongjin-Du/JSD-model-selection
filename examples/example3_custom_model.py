@@ -9,7 +9,7 @@ whose parameters depend on the input vector.
 import numpy as np
 import scipy.stats as st
 
-from jsd_consistency import consistency, plot_jsd, plot_rul_families
+from jsd_consistency import consistency, plot_jsd, plot_predictive_families
 
 
 # ---------------------------------------------------------------------------
@@ -53,7 +53,7 @@ plot_jsd(
     save_path="example3_jsd.png",
 )
 
-plot_rul_families(
+plot_predictive_families(
     lognormal_model,
     x_ref,
     X,

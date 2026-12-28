@@ -1,103 +1,89 @@
 # JSD consistency
 
 [![Tests](https://github.com/Dongjin-Du/JSD-model-selection/actions/workflows/ci.yml/badge.svg)](https://github.com/Dongjin-Du/JSD-model-selection/actions/workflows/ci.yml)
-[![Paper](https://img.shields.io/badge/IJPVP-105108-176684)](https://doi.org/10.1016/j.ijpvp.2023.105108)
 [![Python](https://img.shields.io/badge/Python-3.10%2B-276c60)](pyproject.toml)
 [![License](https://img.shields.io/badge/License-MIT-546579)](LICENSE)
 
-**Which life model should you trust when accelerated tests are available but field failures are rare?** Validate probabilistic predictions on held-out tests, then measure how much the predictive distribution shifts across likely operating conditions.
+**Compare probabilistic models through their predictions.** Supply a function $f(x,\theta)$ that returns a distribution over outcomes. The function can wrap a fitted estimator, a physical simulator, a Bayesian model or a neural network. Each candidate can have its own architecture, parameters and training procedure.
 
-[Interactive notebook](Model_selection.ipynb) · [Methods and assumptions](docs/methods.md) · [Published summary data](jsd_consistency/data/published.csv) · [Examples](examples)
+[Interactive notebook](Model_selection.ipynb) · [Methods and adapters](docs/methods.md) · [Examples](examples) · [Authors’ case study](docs/pe-pipe.md)
 
-![Rank changes under the weighted extension for Dataset I at 10 MPa. NB1, NB2 and RPM lead under different priorities.](docs/priorities.svg)
+![Three predictors on synthetic data. A constant forecast earns full robustness credit but ranks last after validation.](docs/comparison.svg)
 
-The figure applies a **post-publication weighted score** to the six models shortlisted in Tables 3–4 of [Du, Karve & Mahadevan (2024)](https://doi.org/10.1016/j.ijpvp.2023.105108). The published two-step comparison selects RPM (BI) in this scenario. Equal weights select NB2 (BI) by a small margin. These scores illustrate a choice of priorities. They do not measure field accuracy.
+In this [worked example](examples/example5_predictors.py), the constant predictor barely explains the observations. It still gets perfect consistency because its output never changes. Combining held-out accuracy, model complexity and robustness favors the saturating predictor under the illustrated weights.
 
-## Start in a notebook
+## Start with your own function
 
-Download the repository and open [Model_selection.ipynb](Model_selection.ipynb) in Jupyter. Run the installation cell once if needed. The notebook checks four published comparisons, fits ten candidates on **simulated** measurements, and includes sliders for the three weights and a minimum accuracy requirement.
-
-For a local Python installation, run `python -m pip install -e ".[notebook]"` from the repository root. The package also works with `python -m pip install .` for scripts.
-
-## Compare the two rules
+Download the repository and open [Model_selection.ipynb](Model_selection.ipynb) in Jupyter. The first code cell includes an optional installation command. For scripts, install with `python -m pip install .` from the project root.
 
 ```python
-from jsd_consistency import consistency_front, rank_models, Weights
-from jsd_consistency.study import published_evidence
+import numpy as np
+from scipy.stats import norm
+from jsd_consistency import consistency
 
-rows = published_evidence(dataset=1, condition="OC1")
-print(consistency_front(rows))  # ('RPM (BI)',)
+def f(x, theta):
+    offset, gain, scale = theta
+    return norm(offset + gain * x, scale)
 
-priorities = Weights(accuracy=1, complexity=1, robustness=1)
-ranking = rank_models(rows, priorities, complexity_scale=3)
-print(ranking.winners)  # ('NB2 (BI)',)
-print(ranking.summary())  # Each row shows contributions and their sum
+result = consistency(
+    f, theta=[0., 0.8, 0.25],
+    reference_input=0.,
+    input_samples=np.linspace(-0.5, 0.5, 51),
+)
+print(result.summary())
 ```
 
-| Question | Function | Interpretation |
-| --- | --- | --- |
-| Does a model fit held-out observations? | `validate` | Higher probability inside the tolerance band is better |
-| How much do predictions move? | `consistency` | Lower Jensen–Shannon divergence (JSD) is better |
-| Which shortlisted models minimize both mean and spread? | `consistency_front` | Returns all nondominated models |
-| Which parameter setting has the smallest mean or maximum JSD? | `select_model` | Original factory interface, ascending score |
-| How should three priorities trade off? | `rank_models` | Weighted utilities, descending score |
-| Does the decision depend on the weights? | `weight_sweep` and `plot_weights` | Evaluate a triangular grid without refitting |
+The library holds $\theta$ fixed and compares the full predictive distribution at each input with the one at the reference. A smaller Jensen–Shannon divergence (JSD) means less change over the chosen inputs. This calculation needs no observations. It cannot establish accuracy on its own.
 
-### How the new score works
+## Compare different model families
 
-$$
-S = \frac{w_A A + w_C\, (1+c/c_0)^{-1} + w_R \left(1-\frac{\sqrt{\mu_J^2+\sigma_J^2}}{\ln 2}\right)}
-{w_A+w_C+w_R}.
-$$
-
-- **Accuracy** $A$ is mean predictive probability within a tolerance of each held-out observation.
-- **Complexity** $c$ is a nonnegative cost. The pipe examples count parameters. A model costing $c_0$ gets half credit for simplicity.
-- **Robustness** rewards small changes in the predictive distribution. $\mu_J$ and $\sigma_J$ are the mean and population standard deviation of JSD in nats.
-
-All three utilities lie in $[0,1]$. Equal weights are the starting point. Use nonnegative priorities with at least one positive weight. Fix the cost scale and weights before a decision. A model that always predicts the same distribution can be perfectly consistent and inaccurate. Use `min_accuracy` to guard against that failure.
-
-## Bring your own models
-
-Each callable returns a scalar SciPy distribution or a one-dimensional array of predictive draws. The same validation and operating inputs are used for every model.
+Use `bind(f, theta)` to fix each parameter object. A fitted callable `model(x)` works directly. Candidates need a common outcome and comparable validation scores. They can use different parameter spaces.
 
 ```python
-from scipy.stats import norm
-from jsd_consistency import evaluate_models, rank_models
+from scipy.stats import norm, t
+from jsd_consistency import bind, evaluate_models, rank_models
+
+def linear(x, theta):
+    a, b, scale = theta
+    return norm(a + b * x, scale)
+
+def heavy_tailed(x, theta):
+    return t(df=theta["df"], loc=x, scale=theta["scale"])
 
 models = {
-    "linear": lambda x: norm(2 + x, 0.2),
-    "constant": lambda x: norm(2, 0.2),
+    "linear": bind(linear, [0., 0.8, 0.25]),
+    "heavy tailed": bind(heavy_tailed, {"df": 5, "scale": 0.3}),
 }
-evidence = evaluate_models(
-    models,
-    costs={"linear": 2, "constant": 1},
-    validation_inputs=[-0.8, -0.3, 0.1, 0.5, 0.9],
-    observations=[1.24, 1.61, 2.12, 2.43, 2.95],
-    reference_input=0.0,
-    input_samples=[-0.4, -0.2, 0.0, 0.2, 0.4],
+rows = evaluate_models(
+    models, costs={"linear": 3, "heavy tailed": 2},
+    validation_inputs=[-1., 0., 1.], observations=[-0.9, 0.08, 0.93],
+    reference_input=0., input_samples=[-0.5, -0.25, 0.25, 0.5],
+    rtol=0., atol=0.3,
 )
-print(rank_models(evidence, (5, 2, 3), complexity_scale=2, min_accuracy=0.3).summary())
+ranking = rank_models(rows, weights=(6, 1, 3), complexity_scale=3)
+print(ranking.summary())
 ```
 
-If no validation observations exist, use `consistency` or `select_model` alone. Report the resulting sensitivity to operating inputs separately from predictive accuracy.
+Weights refer to **accuracy, complexity and robustness**, in that order. Costs can represent parameter count, latency or another nonnegative measure shared by the candidates. [Explore weight sensitivity](Model_selection.ipynb) without refitting.
 
-## Research example
+## What can a predictor return?
 
-The five polyethylene pipe families are RPM, NB1, NB2, BG and ISO. Each can be calibrated by least squares (LS) or Bayesian inference (BI). The [pipe example](examples/example2_pe_pipe_rul.py) includes log-life prediction, independent validation, complexity diagnostics and two intended-use scenarios.
+| Output of $f(x,\theta)$ | How to supply it |
+| --- | --- |
+| Univariate probability law | Return a SciPy-style distribution with CDF and quantiles, or a density with finite integration bounds |
+| Class probabilities | Return a label-to-mass mapping or `categorical(probabilities, labels)` |
+| Predictive draws | Return an array shaped `(draws,)` or `(draws, event_dimension)` |
+| Joint distribution | Use `rvs` and `logpdf`, or provide sampling and joint log-density functions to `jsd_monte_carlo` |
+| Native distribution object | Adapt with `bind(..., transform=...)` or supply `divergence(p, q)` and, for validation, `score(p, y)` |
 
-| Reported shortlist | OC1 · 10 MPa | OC2 · 0.1 MPa |
-| --- | --- | --- |
-| Dataset I · Tables 3–4 | RPM (BI) | BG (BI) |
-| Dataset II · Tables 6–7 | RPM (BI) | NB2 (BI) |
+Plain arrays mean draws. Label a vector of class probabilities explicitly. For a custom law, the comparison function must return JSD in nats. A validation callback returns a utility from zero to one. See [examples of custom distributions and estimators](docs/methods.md).
 
-These four checks use the published rounded summaries. They do not repeat the original calibrations. The original experimental files are excluded. The [methods guide](docs/methods.md) explains numerical differences between divergence and distance, calibration choices, and limits on interpreting the results.
+## Authors’ application
+
+The method originated in [Du, Karve & Mahadevan (2024)](https://doi.org/10.1016/j.ijpvp.2023.105108). The [polyethylene pipe case study](docs/pe-pipe.md) applies the same interface to five remaining-life models. Its [separate notebook](PE_pipe.ipynb) checks the reported shortlists and fits models on simulated observations. The three-criterion weighted decision rule is a later extension.
 
 ## Development
 
-Install `python -m pip install -e ".[dev,notebook]"`. Run `python -m pytest -q`, `ruff check jsd_consistency tests examples/*.py` and `python -m build`. CI exercises Python 3.10–3.13, checks installed package data, and executes the notebook on Python 3.12.
+Use `python -m pip install -e ".[dev,notebook]"`, then `python -m pytest -q` and `python -m build`. CI checks Python 3.10–3.13, installed package data and both notebooks. Versions 0.3 and 0.4 share the original `select_model` factory API. Older imports from `jsd_consistency.pipe` and `jsd_consistency.study` still work.
 
-## Reference
-
-Dongjin Du, Pranav Karve and Sankaran Mahadevan (2024). [Calibration, validation, and selection of hydrostatic testing-based remaining useful life prediction models for polyethylene pipes](https://doi.org/10.1016/j.ijpvp.2023.105108). *International Journal of Pressure Vessels and Piping*, 207, 105108.
-
-The MIT license covers the software. Please cite the paper when using its method or reported statistics.
+See [CITATION.cff](CITATION.cff) for the software and paper references. The MIT license covers the software.

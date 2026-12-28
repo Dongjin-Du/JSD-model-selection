@@ -11,3 +11,4 @@ dist/
 htmlcov/
 grab1.csv
 example*.png
+example*.svg

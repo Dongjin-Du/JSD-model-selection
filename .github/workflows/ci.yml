@@ -22,7 +22,7 @@ jobs:
       - name: Check installed package and data resources away from source
         working-directory: ${{ runner.temp }}
         run: |
-          python -c "from jsd_consistency.study import published_evidence as load; assert len(load(1, 'OC1')) == 6"
+          python -c "from jsd_consistency.cases.pe_pipe import published_evidence as load; assert len(load(1, 'OC1')) == 6"
       - if: matrix.python == '3.12'
         run: |
           python -m pip install ".[notebook]"
@@ -30,8 +30,9 @@ jobs:
           python - <<'PY'
           import nbformat
           from nbclient import NotebookClient
-          n = nbformat.read("Model_selection.ipynb", as_version=4)
-          nbformat.validate(n)
-          NotebookClient(n, timeout=180).execute()
-          assert any("image/png" in o.get("data", {}) for o in n.cells[-1].outputs)
+          for path in ("Model_selection.ipynb", "PE_pipe.ipynb"):
+              n = nbformat.read(path, as_version=4)
+              nbformat.validate(n)
+              NotebookClient(n, timeout=180).execute()
+              assert any("image/png" in o.get("data", {}) for o in n.cells[-1].outputs)
           PY
